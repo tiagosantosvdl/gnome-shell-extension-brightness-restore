@@ -1,150 +1,108 @@
 import GLib from 'gi://GLib';
 import * as Logger from './logger.js';
 
-let _idlePollId = 0;
-let _wakePollId = 0;
-let _idleCallback = null;
-let _activeCallback = null;
-let _idleTimeoutMs = 0;
-let _idleTriggered = false;
-let _lastIdleMs = 0;
+// Input within this time after the test button is still part of the click.
+const WAKE_SETTLE_MS = 500;
+
+// Watches of Mutter's idle monitor and the timeout before the wake watch; 0
+// when not set.
+let _idleWatchId = 0;
+let _activeWatchId = 0;
+let _wakeWatchId = 0;
+let _wakeTimeoutId = 0;
 
 /**
- * Resolve the GNOME Shell idle monitor implementation for the current shell.
+ * Get Mutter's idle monitor.
  *
- * @returns {object|null} Idle monitor object when available, otherwise null.
+ * @returns {object|null} Meta.IdleMonitor, or null when there is none.
  */
 function getIdleMonitor() {
-    if (global.backend?.get_core_idle_monitor) {
-        return global.backend.get_core_idle_monitor();
-    }
-
-    if (global.display?.get_idle_monitor) {
-        return global.display.get_idle_monitor();
-    }
-
-    return null;
+    return global.backend?.get_core_idle_monitor?.() ?? null;
 }
 
 /**
- * Read the current idle time in milliseconds.
+ * Call back each time the user has been idle for a while and on the first input
+ * after that. An application that inhibits idle, such as a video player, holds
+ * the timeout.
  *
- * @returns {number} Idle time in milliseconds, or 0 when unavailable.
+ * @param {number} timeoutSeconds - Idle timeout in seconds, above 0.
+ * @param {() => void} idleCallback - Called when the timeout is reached.
+ * @param {() => void} activeCallback - Called on the next input after it.
  */
-function getIdleTimeMs() {
-    const monitor = getIdleMonitor();
-    if (!monitor) return 0;
-
-    try {
-        return monitor.get_idletime();
-    } catch {
-        return 0;
-    }
-}
-
-/**
- * Stop a GLib timeout source if it is active.
- *
- * @param {number} id - GLib source ID returned by timeout_add.
- */
-function stopPoll(id) {
-    if (id > 0) {
-        GLib.source_remove(id);
-    }
-}
-
-/**
- * Stop all idle and wake monitoring state.
- *
- * @returns {void}
- */
-export function stopIdleMonitor() {
-    Logger.debug(`IdleMonitor: stop idlePoll=${_idlePollId} wakePoll=${_wakePollId} triggered=${_idleTriggered}`);
-    stopPoll(_idlePollId);
-    stopPoll(_wakePollId);
-    _idlePollId = 0;
-    _wakePollId = 0;
-    _idleCallback = null;
-    _activeCallback = null;
-    _idleTimeoutMs = 0;
-    _idleTriggered = false;
-    _lastIdleMs = 0;
-}
-
-/**
- * Start polling for user activity after a screen-off action has fired.
- *
- * @param {() => void} activeCallback - Callback invoked when activity is detected.
- * @returns {void}
- */
-export function startWakeMonitoring(activeCallback) {
-    stopPoll(_wakePollId);
-    _lastIdleMs = getIdleTimeMs();
-    Logger.debug(`IdleMonitor: start wake polling lastIdleMs=${_lastIdleMs}`);
-
-    _wakePollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
-        const idleMs = getIdleTimeMs();
-        Logger.debug(`IdleMonitor: wake poll idleMs=${idleMs} lastIdleMs=${_lastIdleMs}`);
-        if (idleMs + 500 < _lastIdleMs) {
-            Logger.debug(`IdleMonitor: wake detected idleMs=${idleMs} lastIdleMs=${_lastIdleMs}`);
-            _wakePollId = 0;
-            if (activeCallback) {
-                activeCallback();
-            }
-            return GLib.SOURCE_REMOVE;
-        }
-
-        _lastIdleMs = idleMs;
-        return GLib.SOURCE_CONTINUE;
-    });
-}
-
-/**
- * Start idle monitoring and invoke callbacks when the threshold is crossed.
- *
- * @param {number} timeoutSeconds - Idle threshold in seconds before triggering.
- * @param {() => void} idleCallback - Callback invoked when the idle threshold is reached.
- * @param {() => void | null} activeCallback - Callback invoked when activity resumes.
- * @returns {void}
- */
-export function startIdleMonitoring(timeoutSeconds, idleCallback, activeCallback = null) {
+export function startIdleMonitoring(timeoutSeconds, idleCallback, activeCallback) {
     stopIdleMonitor();
 
-    _idleCallback = idleCallback;
-    _activeCallback = activeCallback;
-    _idleTimeoutMs = timeoutSeconds * 1000;
-    Logger.debug(`IdleMonitor: start idle polling timeoutMs=${_idleTimeoutMs}`);
+    const monitor = getIdleMonitor();
+    if (!monitor) {
+        Logger.warn('No idle monitor: the idle timeout does not work.');
+        return;
+    }
 
-    _idlePollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
-        const idleMs = getIdleTimeMs();
-        Logger.debug(`IdleMonitor: idle poll idleMs=${idleMs} timeoutMs=${_idleTimeoutMs} triggered=${_idleTriggered}`);
-
-        if (!_idleTriggered && idleMs >= _idleTimeoutMs) {
-            _idleTriggered = true;
-            _lastIdleMs = idleMs;
-            Logger.info(`IdleMonitor: threshold reached idleMs=${idleMs} timeoutMs=${_idleTimeoutMs}`);
-            if (_idleCallback) {
-                _idleCallback();
-            }
-        } else if (_idleTriggered && idleMs < _lastIdleMs) {
-            _idleTriggered = false;
-            Logger.info(`IdleMonitor: activity detected after trigger idleMs=${idleMs}`);
-            if (_activeCallback) {
-                _activeCallback();
-            }
-        }
-
-        _lastIdleMs = idleMs;
-
-        return GLib.SOURCE_CONTINUE;
+    _idleWatchId = monitor.add_idle_watch(timeoutSeconds * 1000, () => {
+        // The end of an inhibitor restarts the timeout without any input.
+        if (_activeWatchId) monitor.remove_watch(_activeWatchId);
+        // Mutter removes this watch after its first call.
+        _activeWatchId = monitor.add_user_active_watch(() => {
+            _activeWatchId = 0;
+            activeCallback();
+        });
+        idleCallback();
     });
 }
 
 /**
- * Check whether idle monitoring is currently active.
+ * Call back once, on the first input after the user has let go of the mouse or
+ * keyboard. The end of the click that blanked the screen does not count.
  *
- * @returns {boolean} True when the idle monitor poll is active.
+ * @param {() => void} activeCallback - Called on that input, or at once when the
+ *   input cannot be watched.
  */
-export function isIdleMonitoringActive() {
-    return _idlePollId > 0;
+export function startWakeMonitoring(activeCallback) {
+    stopWakeMonitoring();
+
+    const monitor = getIdleMonitor();
+    if (!monitor) {
+        Logger.warn('No idle monitor: the screen test ends at once.');
+        activeCallback();
+        return;
+    }
+
+    const waitUntilSettled = () => {
+        _wakeTimeoutId = 0;
+        const remaining = WAKE_SETTLE_MS - monitor.get_idletime();
+        if (remaining > 0) {
+            _wakeTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, remaining, () => {
+                waitUntilSettled();
+                return GLib.SOURCE_REMOVE;
+            });
+            return;
+        }
+        _wakeWatchId = monitor.add_user_active_watch(() => {
+            _wakeWatchId = 0;
+            activeCallback();
+        });
+    };
+    waitUntilSettled();
+}
+
+/**
+ * Stop waiting for the input that ends a screen test.
+ */
+function stopWakeMonitoring() {
+    if (_wakeTimeoutId) GLib.source_remove(_wakeTimeoutId);
+    _wakeTimeoutId = 0;
+    if (_wakeWatchId) getIdleMonitor()?.remove_watch(_wakeWatchId);
+    _wakeWatchId = 0;
+}
+
+/**
+ * Remove all watches and timeouts.
+ */
+export function stopIdleMonitor() {
+    stopWakeMonitoring();
+    const monitor = getIdleMonitor();
+    if (_idleWatchId) monitor?.remove_watch(_idleWatchId);
+    _idleWatchId = 0;
+    if (_activeWatchId) monitor?.remove_watch(_activeWatchId);
+    _activeWatchId = 0;
 }

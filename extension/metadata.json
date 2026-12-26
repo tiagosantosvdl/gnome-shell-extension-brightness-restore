@@ -1,15 +1,25 @@
 {
-    "description": "Restores brightness on login and provides persistent software brightness control for external monitors.",
-    "donations": {
-        "github": "DarkPhilosophy",
-        "kofi": "darkphilosophy"
-    },
-    "gettext-domain": "brightness-restore",
-    "name": "Brightness Restore",
-    "settings-schema": "org.gnome.shell.extensions.brightness-restore",
-    "shell-version": ["45", "46", "47", "48", "49", "50"],
-    "url": "https://github.com/DarkPhilosophy/brightness-restore",
-    "uuid": "brightness-restore@DarkPhilosophy",
-    "version": 4,
-    "version-name": "4"
+  "description": "Restores brightness on login and provides persistent software brightness control for external monitors.",
+  "donations": {
+    "github": "DarkPhilosophy",
+    "kofi": "darkphilosophy"
+  },
+  "gettext-domain": "brightness-restore",
+  "name": "Brightness Restore",
+  "session-modes": [
+    "user",
+    "unlock-dialog"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.brightness-restore",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "url": "https://github.com/tiagosantosvdl/gnome-shell-extension-brightness-restore",
+  "uuid": "brightness-restore@tiagosantosvdl.github.io",
+  "version": 12
 }

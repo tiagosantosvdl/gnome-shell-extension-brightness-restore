@@ -1,105 +1,81 @@
-# Brightness Restore for GNOME Shell
+# Brightness Restore (modified version)
 
-[![Extension CI](https://github.com/DarkPhilosophy/brightness-restore/actions/workflows/ci.yml/badge.svg)](https://github.com/DarkPhilosophy/brightness-restore/actions/workflows/ci.yml)
-![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/DarkPhilosophy/brightness-restore?utm_source=oss&utm_medium=github&utm_campaign=DarkPhilosophy%2Fbrightness-restore&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)
-[![GNOME Extensions](https://img.shields.io/badge/GNOME-Extensions-orange.svg)](https://extensions.gnome.org/extension/9214/brightness-restore/) <!-- GNOME-SHELL-VERSIONS-START --> [![GNOME 45-50](https://img.shields.io/badge/GNOME-45--50-blue.svg)](https://www.gnome.org/) <!-- GNOME-SHELL-VERSIONS-END --> [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+<!-- GNOME-SHELL-VERSIONS-START --> [![GNOME 45-50](https://img.shields.io/badge/GNOME-45--50-blue.svg)](https://www.gnome.org/) <!-- GNOME-SHELL-VERSIONS-END -->
+[![License: GPL v3 or later](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](../LICENSE)
 
-**Brightness Restore** - A GNOME Shell extension that solves the "missing persistence" issue for software brightness controls (especially on external monitors combined with OLED/Wayland setups).
+A modified version of [Brightness Restore](https://github.com/DarkPhilosophy/brightness-restore), a GNOME Shell extension
+that saves the screen brightness and restores it at login.
 
-It automatically saves your local brightness adjustments and restores them upon login, ensuring your preferred brightness level is always maintained.
+This repository is a published copy. It takes no issues or contributions.
 
-**Status**: **Live** on GNOME Extensions (ID: 9214).
-<!-- EGO-VERSION-START -->
-[![Status: Pending](https://img.shields.io/badge/Status-Pending-yellow)](https://extensions.gnome.org/extension/9214/brightness-restore/) ![GitHub](https://img.shields.io/badge/GitHub-v4-blue) ![GNOME](https://img.shields.io/badge/GNOME-v3-green)
-<!-- EGO-VERSION-END -->
+## What is different
 
-## Features
+- On GNOME 49 and later, each monitor has its own saved brightness. It is restored at login and when the monitor is
+  connected.
+- One slider changes all monitors and keeps their relative brightness, or each monitor has its own slider.
+- The indicator and slider are hidden while the brightness cannot be controlled, and an invalid reading never replaces
+  the saved value.
+- Unlocking the screen does not bring back an older brightness.
+- The idle timeout uses GNOME's own idle detection, so video players and other programs that keep the screen on hold it.
+- The log is written only to a file that is a log of this extension.
 
--   **Persistence**: Automatically saves the last known brightness level to disk.
--   **Auto-Restore**: Applies the saved brightness level immediately upon session startup.
--   **Integration**: Connects directly to Gnome Shell's internal `brightnessManager`.
--   **Indicator**: Shows a simple percentage indicator in the panel (configurable).
--   **Positioning**: Choose to place the indicator on the Left or Right of the QuickSettings area.
+## Installation
 
-## Validation Status
+Download the package and `SHA256SUMS` from the
+[latest release](https://github.com/tiagosantosvdl/gnome-shell-extension-brightness-restore/releases/latest), and check it with
+`sha256sum --check --ignore-missing SHA256SUMS`.
 
-<!-- LINT-RESULT-START -->
-### Linting Status
-> **Status**: ✅ **Passing**  
-> **Last Updated**: 2026-04-23 05:05:00 UTC  
-> **Summary**: 0 errors, 0 warnings
+- **Debian and Ubuntu:** `sudo apt install ./gnome-shell-extension-brightness-restore-tiagosantosvdl_<version>_all.deb`
+- **Other distributions:** run
+  `gnome-extensions install gnome-shell-extension-brightness-restore-tiagosantosvdl_<version>.zip`
 
-<details>
-<summary>Click to view full lint output</summary>
+This version uses the settings of the original Brightness Restore, so disable the original first. Log out and back in, then run:
 
-```text
-> brightness-restore@4.0.0 lint:fix
-> eslint --fix extension .scripts --format stylish || true; echo LINT_DONE
-
-LINT_DONE
+```sh
+gnome-extensions disable brightness-restore@DarkPhilosophy
+gnome-extensions enable brightness-restore@tiagosantosvdl.github.io
 ```
 
-</details>
-<!-- LINT-RESULT-END -->
+## Use
 
-<!-- LATEST-VERSION-START -->
-<details open>
-<summary><strong>Latest Update (v4)</strong></summary>
-
-- Add the new extension icon asset for the next release cycle.
-- Add Idle Screen Timeout settings and runtime screen-off actions.
-- Add 10-second timeout option for fast testing from preferences.
-- Add manual Screen Control test path handled by the shell process.
-- Fix overlay and D-Bus wake/sleep behavior to avoid freezes and delayed triggers.
-
-</details>
-<!-- LATEST-VERSION-END -->
-
-## Configuration
-
-You can configure the extension using standard Gnome Extensions settings (or `dconf`).
-
-### General
-
-| Setting | Default | Description |
-| :--- | :--- | :--- |
-| **Restore on Startup** | `true` | Whether to restore the saved value on login. |
-| **Indicator Style** | `quick-settings` | `standalone` (Panel Button) or `quick-settings` (Pill). |
-| **Indicator Position** | `right` | `left`, `right`, or `default` (Only for Quick Settings). |
-| **Interval** | `2` | Internal update interval (debounced save). |
-| **Last Brightness** | `-1.0` | Last saved brightness value. `-1.0` means unset. |
-
-### Idle Screen Timeout
-
-| Setting | Default | Description |
-| :--- | :--- | :--- |
-| **Enable Idle Timeout** | `false` | Automatically blank the screen after the configured idle period. |
-| **Idle Duration** | `300` (`5 minutes`) | Time in seconds before the idle timeout triggers. |
-| **Timeout Action** | `overlay` | Screen blank method: `overlay` or `dbus`. |
-
-### Debug
-
-| Setting | Default | Description |
-| :--- | :--- | :--- |
-| **Enable Debug** | `false` | Enable debug-only controls and extra logging. |
-| **Log Level** | `1` | 0=Verbose, 1=Debug, 2=Info, 3=Warn, 4=Error. |
-| **Log to File** | `true` | Write debug logs to file. |
-| **Log File Path** | `''` | Custom path for the log file. Empty uses the default cache path. |
-| **Screen Test Action** | `overlay` | Manual screen blank test mode used by the debug Screen Control action. |
-| **Screen Test Sequence** | `0` | Internal counter incremented to request a new manual screen test. |
-
-## Install
-
-### Local Build
-```bash
-./build.sh
+```sh
+gnome-extensions prefs brightness-restore@tiagosantosvdl.github.io
 ```
 
-### Manual
-Copy the `extension/` folder to `~/.local/share/gnome-shell/extensions/brightness-restore@DarkPhilosophy`.
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| Restore on Startup | on | Restore the saved brightness at login and, on GNOME 49 and later, when a monitor is connected |
+| Sync Monitors | on | One slider for all monitors; off: one slider for each |
+| Indicator Style | Quick Settings | A percentage in the Quick Settings area, or a standalone menu with a slider |
+| Indicator Position | right | Place in the Quick Settings area: first (left) or next to the battery (right) |
+| Enable Idle Timeout | off | Blank the screen after Idle Duration (five minutes) without input |
+| Timeout Action | overlay | Cover the screen in black, or switch the display off (`dbus`) |
 
-## Contributing
+The extension uses the brightness control that GNOME offers. It cannot control a monitor that GNOME cannot control. GNOME
+45 to 48 offer one value, for the built-in screen.
 
-- [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md)
-- [License](../LICENSE)
+Messages are in the journal. With Enable Debug Mode on, there are more, also in `~/.cache/brightness_restore.log`:
+
+```sh
+journalctl --user --boot --grep 'Brightness Restore'
+```
+
+## Build from source
+
+On Debian and Ubuntu:
+
+```sh
+sudo apt install git libglib2.0-bin make nodejs python3 dpkg-dev
+git clone https://github.com/tiagosantosvdl/gnome-shell-extension-brightness-restore.git
+cd gnome-shell-extension-brightness-restore
+make release
+```
+
+The packages are written to `dist/`.
+
+## Credits and license
+
+Brightness Restore is by [DarkPhilosophy and contributors](https://github.com/DarkPhilosophy/brightness-restore).
+
+Licensed under [GPL-3.0-or-later](../LICENSE). [NOTICE](../NOTICE) lists the authors, the changes and the licenses of the
+parts. The [changelog](CHANGELOG.md) lists the changes by version.

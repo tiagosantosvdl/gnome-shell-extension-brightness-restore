@@ -11,7 +11,15 @@ export default [
     pluginPrettierRecommended,
     prettier,
     {
-        ignores: ['node_modules/**', 'dist/**', '.lint-output.txt', '.lint-passed', 'schemas/**'],
+        ignores: [
+            'node_modules/**',
+            'dist/**',
+            '.lint-output.txt',
+            '.lint-passed',
+            'schemas/**',
+            // Identical to the copy in Dash to Panel, whose formatting rules differ.
+            'extension/library/panel-spacing.js',
+        ],
     },
     {
         languageOptions: {

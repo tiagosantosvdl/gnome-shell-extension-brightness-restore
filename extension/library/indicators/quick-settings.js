@@ -6,6 +6,7 @@ import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js'
 
 import * as Logger from '../logger.js';
 import { setPercentLabel } from '../label.js';
+import { MANAGED_CLASS, PanelSpacing, applySpacing, isInVerticalPanel } from '../panel-spacing.js';
 import { getIndicatorPosition } from '../settings.js';
 
 export class BrightnessQuickSettingsIndicator {
@@ -13,12 +14,10 @@ export class BrightnessQuickSettingsIndicator {
         this._extension = extension;
         this._settings = extension._settings;
 
+        // Icon and percentage sit directly in the indicator box, like GNOME's
+        // battery; the box spaces them itself (shared Dash to Panel spacing).
         this._indicator = new QuickSettings.SystemIndicator();
-
-        this._box = new St.BoxLayout({
-            style_class: 'panel-status-indicators-box',
-            reactive: true,
-        });
+        this._indicator.add_style_class_name(MANAGED_CLASS);
 
         this._icon = new St.Icon({
             icon_name: 'display-brightness-symbolic',
@@ -31,18 +30,41 @@ export class BrightnessQuickSettingsIndicator {
             style_class: 'brightness-label',
         });
 
-        this._box.add_child(this._icon);
-        this._box.add_child(this._label);
+        this._indicator.add_child(this._icon);
+        this._indicator.add_child(this._label);
 
-        this._indicator._addIndicator().add_child(this._box);
-
-        this._indicator.connectObject('notify::allocation', () => this._ensurePosition(), this);
+        this._spacing = new PanelSpacing(Main.extensionManager, () => this._applySpacing());
+        this._indicator.connectObject(
+            'notify::allocation',
+            () => this._ensurePosition(),
+            'notify::mapped',
+            () => this._applySpacing(),
+            this,
+        );
 
         Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
         Logger.debug('[QuickSettings] Indicator added to external indicators.');
 
-        this._captureDefaultPosition();
         this._ensurePosition();
+        this._applySpacing();
+        this.setAvailable(false);
+    }
+
+    setAvailable(available) {
+        this._indicator.visible = available;
+    }
+
+    _applySpacing() {
+        if (!this._indicator) return;
+        applySpacing(
+            {
+                items: [this._icon, this._label],
+                boxes: [this._indicator],
+                pairs: [[this._icon, this._label]],
+            },
+            this._spacing.padding,
+            isInVerticalPanel(this._indicator),
+        );
     }
 
     update(percent, _valueNormalized) {
@@ -50,6 +72,8 @@ export class BrightnessQuickSettingsIndicator {
     }
 
     destroy() {
+        this._spacing?.destroy();
+        this._spacing = null;
         if (this._indicator) {
             this._indicator.destroy();
             this._indicator = null;
@@ -60,38 +84,25 @@ export class BrightnessQuickSettingsIndicator {
         this._ensurePosition();
     }
 
-    _captureDefaultPosition() {
-        if (!this._indicator) return;
-        const actor = this._indicator;
-        const parent = actor.get_parent();
-        if (!parent || !parent.get_children) return;
-        this._defaultParent = parent;
-        const children = parent.get_children();
-        const index = children.indexOf(actor);
-        this._defaultIndex = index >= 0 ? index : null;
-    }
-
     _ensurePosition() {
         if (!this._indicator) return;
-        const pos = getIndicatorPosition(this._settings);
         const actor = this._indicator;
         const parent = actor.get_parent();
         if (!parent) return;
+        const children = parent.get_children();
 
-        if (pos === 'left') {
-            if (parent.set_child_above_sibling) {
-                parent.set_child_above_sibling(actor, null);
-            } else if (parent.set_child_at_index) {
-                parent.set_child_at_index(actor, 0);
-            }
-        } else if (pos === 'right') {
-            if (parent.set_child_below_sibling) {
-                parent.set_child_below_sibling(actor, null);
-            } else if (parent.get_n_children) {
-                parent.set_child_at_index(actor, Math.max(parent.get_n_children() - 1, 0));
-            }
-        } else if (this._defaultParent === parent && this._defaultIndex !== null && parent.get_n_children) {
-            parent.set_child_at_index(actor, Math.min(this._defaultIndex, parent.get_n_children() - 1));
+        if (getIndicatorPosition(this._settings) === 'left') {
+            if (children[0] !== actor) parent.set_child_below_sibling(actor, null);
+            return;
+        }
+
+        // Right: directly before GNOME's system indicator (battery), which is
+        // last; without it, at the end. `_system` is private Shell API (GNOME 45-50).
+        const system = Main.panel.statusArea.quickSettings?._system;
+        if (system && system !== actor && system.get_parent() === parent) {
+            if (children[children.indexOf(system) - 1] !== actor) parent.set_child_below_sibling(actor, system);
+        } else if (children.at(-1) !== actor) {
+            parent.set_child_above_sibling(actor, null);
         }
     }
 }

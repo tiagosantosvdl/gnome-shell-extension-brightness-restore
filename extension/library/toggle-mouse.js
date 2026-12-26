@@ -21,6 +21,8 @@ function getCursorTracker() {
  * @returns {boolean} True when the request was applied.
  */
 export function hideMouse() {
+    if (_mouseHidden) return true;
+
     const tracker = getCursorTracker();
     if (!tracker || typeof tracker.inhibit_cursor_visibility !== 'function') return false;
 
@@ -35,6 +37,8 @@ export function hideMouse() {
  * @returns {boolean} True when the request was applied.
  */
 export function showMouse() {
+    if (!_mouseHidden) return true;
+
     const tracker = getCursorTracker();
     if (!tracker || typeof tracker.uninhibit_cursor_visibility !== 'function') return false;
 

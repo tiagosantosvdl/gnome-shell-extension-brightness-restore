@@ -1,5 +1,6 @@
 import St from 'gi://St';
 
+import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Logger from '../logger.js';
 import { hideMouse, showMouse } from '../toggle-mouse.js';
@@ -56,10 +57,11 @@ export function showOverlay() {
     ensureOverlay();
 
     if (!_overlay.get_parent()) {
-        Main.layoutManager.addTopChrome(_overlay, {
-            affectsInputRegion: false,
-            trackFullscreen: true,
-        });
+        // GNOME 50 removed affectsInputRegion (the X11 stage input region) and
+        // rejects unknown chrome parameters.
+        const params = { trackFullscreen: true };
+        if (parseInt(Config.PACKAGE_VERSION) < 50) params.affectsInputRegion = false;
+        Main.layoutManager.addTopChrome(_overlay, params);
     }
 
     syncOverlayGeometry();

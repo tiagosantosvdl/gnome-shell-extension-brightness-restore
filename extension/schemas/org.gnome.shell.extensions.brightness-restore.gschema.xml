@@ -11,20 +11,35 @@
       <summary>Last saved brightness level</summary>
       <description>The last known brightness value (0.0 to 1.0). -1.0 means unset.</description>
     </key>
+    <key name="monitor-brightness" type="a{sd}">
+      <default>{}</default>
+      <summary>Saved brightness per monitor</summary>
+      <description>Brightness (0.0 to 1.0) per monitor identity (vendor|product|serial, or vendor|product|@connector without a usable serial, or vendor|product|serial|@connector for monitors with the same serial). GNOME 49 and later.</description>
+    </key>
+    <key name="active-monitors" type="a(sas)">
+      <default>[]</default>
+      <summary>Active monitors with adjustable brightness</summary>
+      <description>Written by the running extension for the preferences window: display name and identities of each active monitor.</description>
+    </key>
+    <key name="sync-monitors" type="b">
+      <default>true</default>
+      <summary>Synchronize monitor brightness</summary>
+      <description>If true, one slider adjusts all monitors and keeps their relative brightness; otherwise each monitor has its own slider.</description>
+    </key>
     <key name="restore-on-startup" type="b">
       <default>true</default>
       <summary>Restore brightness on startup</summary>
-      <description>If true, restores the last saved brightness value on login</description>
+      <description>If true, restores the saved brightness on login and, per monitor, when monitors are connected</description>
     </key>
     <key name="indicator-position" type="s">
       <default>'right'</default>
       <summary>Indicator Position (Quick Settings)</summary>
-      <description>Position of the indicator in Quick Settings (left, right, default)</description>
+      <description>Position of the indicator in Quick Settings: 'left' (first) or 'right' (before the system/battery indicator). Other values, including the former 'default', mean 'right'.</description>
     </key>
     <key name="interval" type="i">
       <default>2</default>
-      <summary>Update interval</summary>
-      <description>Interval in seconds to check for brightness changes</description>
+      <summary>Unused</summary>
+      <description>No longer used; kept so that saved settings stay valid.</description>
     </key>
 
     <key name="debug" type="b">

@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
-import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+
+import { logFileState, resolveLogPath } from './log-file.js';
 
 export const LogLevel = {
     VERBOSE: 0,
@@ -21,8 +22,9 @@ const LOG_LEVEL_NAMES = {
 let _debug = false;
 let _logLevel = LogLevel.WARN;
 let _logToFile = false;
-let _logPath = null;
-let _logInitialized = false;
+let _logPath = '';
+// File in use, or null before the first line: its path and whether it is written.
+let _logFile = null;
 let _prefix = '[Extension]';
 
 /**
@@ -44,38 +46,11 @@ export function updateSettings(settings) {
     _debug = settings.get_boolean('debug');
     _logLevel = settings.get_int('loglevel');
     _logToFile = settings.get_boolean('logtofile');
-    const newPath = settings.get_string('logfilepath');
+    const path = settings.get_string('logfilepath');
 
-    // Reset initialization if path changes
-    if (_logInitialized && _logPath !== newPath) {
-        _logInitialized = false;
-    }
-    _logPath = newPath;
-}
-
-/**
- * Resolve log file path.
- *
- * @returns {string} Absolute path to log file
- */
-function resolveLogFilePath() {
-    const configured = (_logPath || '').trim();
-    const baseName = _prefix.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-    let fullPath = '';
-    if (configured.length === 0) {
-        fullPath = `${GLib.get_user_cache_dir()}/${baseName}.log`;
-    } else if (configured.startsWith('/')) {
-        fullPath = configured;
-    } else {
-        fullPath = `${GLib.get_home_dir()}/${configured}`;
-    }
-
-    if (GLib.file_test(fullPath, GLib.FileTest.IS_DIR)) {
-        const base = fullPath.replace(/\/$/, '');
-        return `${base}/${baseName}.log`;
-    }
-
-    return fullPath;
+    // A new path, or another try after a failure.
+    if (path !== _logPath || !_logFile?.usable) _logFile = null;
+    _logPath = path;
 }
 
 /**
@@ -96,79 +71,83 @@ function ensureLogDirectory(path) {
 }
 
 /**
- * Rotate log file (keep 1 backup).
+ * Fail when a path holds something else than a log of this extension.
  *
  * @param {string} path - Absolute path
+ * @param {string[]} allowed - States of the path that may be used
+ * @returns {string} State of the path
  */
-function rotateLogFile(path) {
-    const file = Gio.File.new_for_path(path);
-    if (!file.query_exists(null)) return;
+function requireState(path, allowed) {
+    const state = logFileState(path, _prefix);
+    if (!allowed.includes(state)) throw new Error(`${path} is not a log file of this extension`);
+    return state;
+}
 
-    const oldFile = Gio.File.new_for_path(`${path}.old`);
+/**
+ * Choose the log file and keep an earlier log as `.old`. A file that is not a
+ * log of this extension is left alone; nothing is logged to a file then.
+ *
+ * @returns {{path: string, usable: boolean}} The file and whether to write it.
+ */
+function openLogFile() {
+    const path = resolveLogPath(_logPath, _prefix);
+    const oldPath = `${path}.old`;
     try {
-        if (oldFile.query_exists(null)) oldFile.delete(null);
-        file.move(oldFile, Gio.FileCopyFlags.OVERWRITE, null, null);
+        const state = requireState(path, ['missing', 'empty', 'own']);
+        requireState(oldPath, ['missing', 'empty', 'own']);
+
+        if (state === 'own') {
+            const oldFile = Gio.File.new_for_path(oldPath);
+            Gio.File.new_for_path(path).move(oldFile, Gio.FileCopyFlags.OVERWRITE, null, null);
+        }
+        return { path, usable: true };
     } catch (e) {
-        console.error(`${_prefix} Failed to rotate log: ${e.message}`);
+        console.error(`${_prefix} Not logging to a file: ${e.message}`);
+        return { path, usable: false };
     }
 }
 
 /**
- * Initialize log file system (rotate + ensure dir).
+ * Append a line to the log file. After a failure the file is not tried again
+ * until the log settings change or the extension is enabled again.
  *
- * @param {string} path - Absolute path
- */
-function initLogFile(path) {
-    ensureLogDirectory(path);
-    rotateLogFile(path);
-}
-
-/**
- * Append line to log file.
- *
- * @param {string} path - Absolute path
  * @param {string} line - Text to append
  */
-function appendLogLine(path, line) {
+function appendLogLine(line) {
+    _logFile ??= openLogFile();
+    if (!_logFile.usable) return;
+
     try {
-        ensureLogDirectory(path);
-        const file = Gio.File.new_for_path(path);
-        const stream = file.append_to(Gio.FileCreateFlags.NONE, null);
+        // Another file may have taken the path since the last line.
+        requireState(_logFile.path, ['missing', 'empty', 'own']);
+        ensureLogDirectory(_logFile.path);
+        const stream = Gio.File.new_for_path(_logFile.path).append_to(Gio.FileCreateFlags.NONE, null);
         stream.write_all(`${line}\n`, null);
         stream.close(null);
     } catch (e) {
-        console.error(`${_prefix} Failed to write log: ${e.message}`);
+        _logFile.usable = false;
+        console.error(`${_prefix} Not logging to a file: ${e.message}`);
     }
 }
 
 /**
- * Internal log message handler.
+ * Report a message. Warnings and errors always reach the journal. The other
+ * levels and the log file need debug logging and the configured level.
  *
  * @param {string} msg - Message
  * @param {number} level - LogLevel
  */
 function logMessage(msg, level) {
-    // If not debug mode, strictly silence everything unless
-    // Debug is enabled, then log based on loglevel
-    if (!_debug) return;
+    const verbose = _debug && level >= _logLevel;
+    if (!verbose && level < LogLevel.WARN) return;
 
-    if (level < _logLevel) return;
+    const output = `${new Date().toISOString()} ${LOG_LEVEL_NAMES[level]} ${_prefix} ${msg}`;
 
-    const timestamp = new Date().toISOString();
-    const levelName = LOG_LEVEL_NAMES[level] || '[UNKNOWN]';
-    const output = `${timestamp} ${levelName} ${_prefix} ${msg}`;
-
-    if (level >= LogLevel.WARN) console.error(output);
+    if (level >= LogLevel.ERROR) console.error(output);
+    else if (level === LogLevel.WARN) console.warn(output);
     else console.log(output);
 
-    if (_logToFile) {
-        const path = resolveLogFilePath();
-        if (!_logInitialized) {
-            initLogFile(path);
-            _logInitialized = true;
-        }
-        appendLogLine(path, output);
-    }
+    if (verbose && _logToFile) appendLogLine(output);
 }
 
 /**

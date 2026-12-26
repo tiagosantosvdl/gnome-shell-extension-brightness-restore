@@ -16,7 +16,7 @@
   "name": "brightness-restore",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/DarkPhilosophy/brightness-restore.git"
+    "url": "git+https://github.com/tiagosantosvdl/gnome-shell-extension-brightness-restore.git"
   },
   "scripts": {
     "lint": "eslint extension .scripts --format stylish || true; echo LINT_DONE",
@@ -27,5 +27,5 @@
     "sync:gnome-badge": "node .scripts/sync-gnome-badge.js",
     "validate": "node .scripts/validate-build.js && node .scripts/scan-leaks.js"
   },
-  "version": "4.0.0"
+  "version": "12.0.0"
 }

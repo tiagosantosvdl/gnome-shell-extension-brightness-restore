@@ -1,0 +1,11 @@
+Brightness Restore, modified version
+
+This is a modified version of Brightness Restore,
+https://github.com/DarkPhilosophy/brightness-restore,
+by DarkPhilosophy and contributors.
+
+Modified by Tiago Santos since 2026-10-09, starting from upstream commit
+95087d9 of 2026-04-23.
+
+Licensed under the GNU General Public License, version 3 or (at your option) any
+later version; see LICENSE.

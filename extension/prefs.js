@@ -3,26 +3,24 @@
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 import Adw from 'gi://Adw';
-import GLib from 'gi://GLib';
 
 import { ExtensionPreferences, gettext as _ } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
-import * as Logger from './library/logger.js';
+import { getActiveMonitors, getMonitorBrightness, updateMonitorBrightness } from './library/settings.js';
+import { savedValueFor } from './library/monitor-brightness.js';
+import { logFileState, resolveLogPath } from './library/log-file.js';
 
-const BUILD_DATE = '2026-04-23T05:04:59.535Z';
+// The prefix the extension logs with.
+const LOG_NAME = 'Brightness Restore';
+
+const BUILD_DATE = '2026-12-26T20:02:33.632Z';
 const CHANGELOG = `
-ICON REFRESH & SCREEN CONTROL
+## V12
 
-ICON REFRESH & SCREEN CONTROL
+No changes in behaviour since version 9.
 
-Add the new extension icon asset for the next release cycle.
+First version that is also published on GitHub.
 
-Add Idle Screen Timeout settings and runtime screen-off actions.
-
-Add 10-second timeout option for fast testing from preferences.
-
-Add manual Screen Control test path handled by the shell process.
-
-Fix overlay and D-Bus wake/sleep behavior to avoid freezes and delayed triggers.`;
+The About page no longer has a row for reporting issues.`;
 
 export default class BrightnessRestorePreferences extends ExtensionPreferences {
     _switchToNavigationSplitViews(window) {
@@ -149,25 +147,7 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
             row.add_prefix(icon);
         };
 
-        const logBaseName = 'Brightness Restore'.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const resolveLogPath = () => {
-            const configured = (settings.get_string('logfilepath') || '').trim();
-            let fullPath = '';
-            if (configured.length === 0) {
-                fullPath = `${GLib.get_user_cache_dir()}/${logBaseName}.log`;
-            } else if (configured.startsWith('/')) {
-                fullPath = configured;
-            } else {
-                fullPath = `${GLib.get_home_dir()}/${configured}`;
-            }
-
-            if (GLib.file_test(fullPath, GLib.FileTest.IS_DIR)) {
-                const base = fullPath.replace(/\/$/, '');
-                return `${base}/${logBaseName}.log`;
-            }
-
-            return fullPath;
-        };
+        const logPath = () => resolveLogPath(settings.get_string('logfilepath'), LOG_NAME);
         const openFolderChooser = () => {
             const dialog = new Gtk.FileChooserNative({
                 title: _('Select Log Folder'),
@@ -199,7 +179,7 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
 
         const restoreRow = new Adw.ActionRow({
             title: _('Restore on Startup'),
-            subtitle: _('Apply last saved brightness when logging in'),
+            subtitle: _('Apply saved brightness when logging in and per monitor when monitors are connected'),
         });
         addIcon(restoreRow, 'view-refresh-symbolic');
         const restoreSwitch = new Gtk.Switch({
@@ -209,19 +189,6 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
         settings.bind('restore-on-startup', restoreSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
         restoreRow.add_suffix(restoreSwitch);
         behaviorGroup.add(restoreRow);
-
-        const intervalRow = new Adw.ActionRow({
-            title: _('Update Interval (seconds)'),
-            subtitle: _('Interval to debounce saving brightness'),
-        });
-        addIcon(intervalRow, 'preferences-system-time-symbolic');
-        const intervalSpin = new Gtk.SpinButton({
-            adjustment: new Gtk.Adjustment({ lower: 1, upper: 60, step_increment: 1 }),
-            valign: Gtk.Align.CENTER,
-        });
-        settings.bind('interval', intervalSpin, 'value', Gio.SettingsBindFlags.DEFAULT);
-        intervalRow.add_suffix(intervalSpin);
-        behaviorGroup.add(intervalRow);
 
         generalPage.add(behaviorGroup);
 
@@ -351,24 +318,20 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
         // Indicator Position (Conditional Visibility)
         const positionRow = new Adw.ActionRow({
             title: _('Indicator Position'),
-            subtitle: _('Where to place the brightness percentage in Quick Settings'),
+            subtitle: _('Left: first in Quick Settings. Right: next to the battery'),
         });
         addIcon(positionRow, 'view-grid-symbolic'); // Monitor/Grid icon
-        const positionModel = Gtk.StringList.new([_('left'), _('right'), _('default')]);
+        const positionModel = Gtk.StringList.new([_('Left'), _('Right (default)')]);
         const positionDropDown = new Gtk.DropDown({
             valign: Gtk.Align.CENTER,
             model: positionModel,
         });
 
-        // Map string to index
-        const currentPos = settings.get_string('indicator-position');
-        const map = { left: 0, right: 1, default: 2 };
-        positionDropDown.set_selected(map[currentPos] !== undefined ? map[currentPos] : 1);
+        // Anything but 'left' (including the former 'default') is right.
+        positionDropDown.set_selected(settings.get_string('indicator-position') === 'left' ? 0 : 1);
 
         positionDropDown.connect('notify::selected', widget => {
-            const idx = widget.get_selected();
-            const val = ['left', 'right', 'default'][idx];
-            settings.set_string('indicator-position', val);
+            settings.set_string('indicator-position', widget.get_selected() === 0 ? 'left' : 'right');
         });
         positionRow.add_suffix(positionDropDown);
         visualGroup.add(positionRow);
@@ -384,67 +347,114 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
         // Manual Control Group
         const controlGroup = new Adw.PreferencesGroup({
             title: _('Control'),
-            description: _('Manually adjust system brightness.'),
+            description: _('Manually adjust the brightness of the active monitors.'),
         });
 
-        const sliderRow = new Adw.ActionRow({
-            title: _('Brightness Level'),
-        });
-        const scale = new Gtk.Scale({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            adjustment: new Gtk.Adjustment({ lower: 0, upper: 100, step_increment: 1, page_increment: 10 }),
-            hexpand: true,
-            draw_value: true,
-            value_pos: Gtk.PositionType.RIGHT,
-        });
+        // A slider row with -/+ buttons. `onChange` receives 0.0-1.0.
+        const createSliderRow = (title, initial, onChange) => {
+            // The title can be a monitor name, which is not markup.
+            const row = new Adw.ActionRow({ title, use_markup: false });
+            const scale = new Gtk.Scale({
+                orientation: Gtk.Orientation.HORIZONTAL,
+                adjustment: new Gtk.Adjustment({ lower: 0, upper: 100, step_increment: 1, page_increment: 10 }),
+                hexpand: true,
+                draw_value: true,
+                value_pos: Gtk.PositionType.RIGHT,
+            });
 
-        const adjustScaleBy = delta => {
-            const current = scale.get_value();
-            const next = Math.max(0, Math.min(100, current + delta));
-            if (Math.abs(next - current) > 0.01) scale.set_value(next);
+            const adjustScaleBy = delta => {
+                const current = scale.get_value();
+                const next = Math.max(0, Math.min(100, current + delta));
+                if (Math.abs(next - current) > 0.01) scale.set_value(next);
+            };
+
+            const minusButton = new Gtk.Button({
+                label: '-',
+                valign: Gtk.Align.CENTER,
+                tooltip_text: _('Decrease brightness'),
+            });
+            minusButton.connect('clicked', () => adjustScaleBy(-5));
+
+            const plusButton = new Gtk.Button({
+                label: '+',
+                valign: Gtk.Align.CENTER,
+                tooltip_text: _('Increase brightness'),
+            });
+            plusButton.connect('clicked', () => adjustScaleBy(5));
+
+            scale.set_value(initial * 100);
+            scale.connect('value-changed', () => onChange(scale.get_value() / 100.0));
+
+            row.add_suffix(minusButton);
+            row.add_suffix(scale);
+            row.add_suffix(plusButton);
+
+            // Reflect external updates without echoing them back.
+            const setValue = value => {
+                if (Math.abs(scale.get_value() / 100.0 - value) > 0.01) scale.set_value(value * 100);
+            };
+            return { row, setValue };
         };
 
-        const minusButton = new Gtk.Button({
-            label: '-',
-            valign: Gtk.Align.CENTER,
-            tooltip_text: _('Decrease brightness'),
-        });
-        minusButton.connect('clicked', () => adjustScaleBy(-5));
-
-        const plusButton = new Gtk.Button({
-            label: '+',
-            valign: Gtk.Align.CENTER,
-            tooltip_text: _('Increase brightness'),
-        });
-        plusButton.connect('clicked', () => adjustScaleBy(5));
-
-        // Current Value
-        scale.set_value(settings.get_double('last-brightness') * 100);
-
-        // Bind? GSettings stores double 0.0-1.0, Scale works 0-100 or 0-1.
-        // GSettingsBindFlags.DEFAULT does plain mapping.
-        // We'll manual connect to do the conversion safely.
-
-        scale.connect('value-changed', () => {
-            const val = scale.get_value() / 100.0;
+        // Single slider: GNOME's global brightness, which keeps the relative
+        // brightness of the monitors. The extension applies last-brightness.
+        const globalSlider = createSliderRow(_('Brightness Level'), settings.get_double('last-brightness'), val => {
             settings.set_double('last-brightness', val);
         });
-
-        // Listen for external updates (e.g. from extension)
         connectSignal(settings, 'changed::last-brightness', () => {
-            const val = settings.get_double('last-brightness');
-            // block signal? or just set_value. set_value triggers value-changed again?
-            // Usually GtkScale guards, but let's be safe.
-            const currentUI = scale.get_value() / 100.0;
-            if (Math.abs(currentUI - val) > 0.01) {
-                scale.set_value(val * 100);
-            }
+            globalSlider.setValue(settings.get_double('last-brightness'));
         });
+        controlGroup.add(globalSlider.row);
 
-        sliderRow.add_suffix(minusButton);
-        sliderRow.add_suffix(scale);
-        sliderRow.add_suffix(plusButton);
-        controlGroup.add(sliderRow);
+        const syncRow = new Adw.ActionRow({
+            title: _('Sync Monitors'),
+            subtitle: _('One slider for all monitors, keeping their relative brightness'),
+        });
+        addIcon(syncRow, 'video-joined-displays-symbolic');
+        const syncSwitch = new Gtk.Switch({
+            active: settings.get_boolean('sync-monitors'),
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('sync-monitors', syncSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
+        syncRow.add_suffix(syncSwitch);
+        controlGroup.add(syncRow);
+
+        // Per-monitor sliders, rebuilt when the extension publishes a new
+        // monitor list. The extension applies values written to monitor-brightness.
+        let monitorSliders = [];
+        const monitorValue = ids =>
+            savedValueFor(ids, getMonitorBrightness(settings)) ?? settings.get_double('last-brightness');
+
+        const updateControlVisibility = () => {
+            const monitors = getActiveMonitors(settings);
+            const multiple = monitors.length > 1;
+            const sync = settings.get_boolean('sync-monitors');
+            globalSlider.row.title = monitors.length === 1 ? monitors[0].name : _('Brightness Level');
+            globalSlider.row.visible = !multiple || sync;
+            syncRow.visible = multiple;
+            for (const { row } of monitorSliders) row.visible = multiple && !sync;
+        };
+
+        const rebuildMonitorSliders = () => {
+            for (const { row } of monitorSliders) controlGroup.remove(row);
+            monitorSliders = getActiveMonitors(settings).map(({ name, ids }) => {
+                const slider = createSliderRow(name, monitorValue(ids), val => {
+                    updateMonitorBrightness(settings, [{ ids, value: val }]);
+                });
+                addIcon(slider.row, 'video-display-symbolic');
+                controlGroup.add(slider.row);
+                return { ...slider, ids };
+            });
+            updateControlVisibility();
+        };
+
+        connectSignal(settings, 'changed::active-monitors', rebuildMonitorSliders);
+        connectSignal(settings, 'changed::sync-monitors', updateControlVisibility);
+        connectSignal(settings, 'changed::monitor-brightness', () => {
+            for (const { ids, setValue } of monitorSliders) setValue(monitorValue(ids));
+        });
+        rebuildMonitorSliders();
+
         appearancePage.add(visualGroup);
         appearancePage.add(controlGroup);
 
@@ -497,17 +507,15 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
         logToFileRow.add_suffix(logToFileSwitch);
         loggingGroup.add(logToFileRow);
 
-        const logPathRow = new Adw.ActionRow({
-            title: _('Log File Path'),
-            subtitle: _('Default: Cache Directory'),
+        // Written on apply only: the extension uses every value it receives, and
+        // half a path would be another file.
+        const logPathRow = new Adw.EntryRow({
+            title: _('Log File Path (empty: cache directory)'),
+            text: settings.get_string('logfilepath'),
+            show_apply_button: true,
         });
         addIcon(logPathRow, 'folder-symbolic');
-        const logPathEntry = new Gtk.Entry({
-            text: settings.get_string('logfilepath'),
-            valign: Gtk.Align.CENTER,
-        });
-        settings.bind('logfilepath', logPathEntry, 'text', Gio.SettingsBindFlags.DEFAULT);
-        logPathRow.add_suffix(logPathEntry);
+        logPathRow.connect('apply', () => settings.set_string('logfilepath', logPathRow.text.trim()));
         const browseBtn = new Gtk.Button({
             label: _('Browse'),
             valign: Gtk.Align.CENTER,
@@ -525,8 +533,7 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
             icon_name: 'folder-open-symbolic',
         });
         openBtn.connect('clicked', () => {
-            const path = resolveLogPath();
-            const folder = Gio.File.new_for_path(path).get_parent();
+            const folder = Gio.File.new_for_path(logPath()).get_parent();
             if (folder) Gio.AppInfo.launch_default_for_uri(folder.get_uri(), null);
         });
         openReq.add_suffix(openBtn);
@@ -540,14 +547,22 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
             icon_name: 'user-trash-symbolic',
         });
         clearBtn.connect('clicked', () => {
+            const path = logPath();
+            const state = logFileState(path, LOG_NAME);
+            clearReq.subtitle = state === 'foreign' ? _('Not cleared: this file is not a log of this extension') : '';
+            if (state !== 'own') return;
             try {
-                Gio.File.new_for_path(resolveLogPath()).delete(null);
+                Gio.File.new_for_path(path).delete(null);
             } catch (_e) {
                 /* ignore */
             }
         });
         clearReq.add_suffix(clearBtn);
         loggingGroup.add(clearReq);
+        connectSignal(settings, 'changed::logfilepath', () => {
+            logPathRow.text = settings.get_string('logfilepath');
+            clearReq.subtitle = '';
+        });
 
         // Screen Control Group
         const screenControlGroup = new Adw.PreferencesGroup({
@@ -589,7 +604,6 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
             const action = screenModeDropDown.get_selected() === 1 ? 'dbus' : 'overlay';
             settings.set_string('screen-test-action', action);
             settings.set_int('screen-test-sequence', settings.get_int('screen-test-sequence') + 1);
-            Logger.info(`Screen Control: Requested ${action} mode test`);
         });
         screenOffRow.add_suffix(screenOffBtn);
         screenControlGroup.add(screenOffRow);
@@ -657,29 +671,16 @@ export default class BrightnessRestorePreferences extends ExtensionPreferences {
 
         const linkRow = new Adw.ActionRow({
             title: _('Project Homepage'),
-            subtitle: 'https://github.com/DarkPhilosophy/brightness-restore',
+            subtitle: 'https://github.com/tiagosantosvdl/gnome-shell-extension-brightness-restore',
         });
         addIcon(linkRow, 'web-browser-symbolic');
         const linkButton = new Gtk.LinkButton({
-            uri: 'https://github.com/DarkPhilosophy/brightness-restore',
+            uri: 'https://github.com/tiagosantosvdl/gnome-shell-extension-brightness-restore',
             icon_name: 'external-link-symbolic',
             valign: Gtk.Align.CENTER,
         });
         linkRow.add_suffix(linkButton);
         projectGroup.add(linkRow);
-
-        const reportRow = new Adw.ActionRow({
-            title: _('Report an Issue'),
-            subtitle: _('Found a bug? Let us know!'),
-        });
-        addIcon(reportRow, 'tools-check-spelling-symbolic');
-        const reportButton = new Gtk.LinkButton({
-            uri: 'https://github.com/DarkPhilosophy/brightness-restore/issues',
-            icon_name: 'external-link-symbolic',
-            valign: Gtk.Align.CENTER,
-        });
-        reportRow.add_suffix(reportButton);
-        projectGroup.add(reportRow);
 
         aboutPage.add(projectGroup);
 

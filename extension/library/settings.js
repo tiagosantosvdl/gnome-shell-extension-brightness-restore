@@ -1,5 +1,9 @@
+import GLib from 'gi://GLib';
+
+import { mergeSaved, sanitizeSaved } from './monitor-brightness.js';
+
 const INDICATOR_STYLES = new Set(['standalone', 'quick-settings']);
-const INDICATOR_POSITIONS = new Set(['left', 'right', 'default']);
+const INDICATOR_POSITIONS = new Set(['left', 'right']);
 const IDLE_ACTIONS = new Set(['overlay', 'dbus']);
 
 /**
@@ -13,7 +17,8 @@ function normalizeIndicatorStyle(value) {
 }
 
 /**
- * Normalize indicator position to a valid value.
+ * Normalize indicator position to a valid value. The former 'default'
+ * (GNOME's placement) and unknown values mean 'right'.
  *
  * @param {string} value - Raw setting value.
  * @returns {string} Normalized position string.
@@ -165,4 +170,98 @@ export function getIdleTimeoutAction(settings) {
  */
 export function getScreenTestAction(settings) {
     return normalizeIdleAction(settings.get_string('screen-test-action'));
+}
+
+/**
+ * Get saved brightness per monitor identity.
+ *
+ * @param {object} settings - GSettings object.
+ * @returns {object} Identity to brightness map with valid values only.
+ */
+export function getMonitorBrightness(settings) {
+    return sanitizeSaved(settings.get_value('monitor-brightness').deepUnpack());
+}
+
+/**
+ * Store brightness for monitor entries, writing only when a value changed.
+ *
+ * @param {object} settings - GSettings object.
+ * @param {{ids: string[], value: number}[]} updates - Entries to store.
+ * @returns {boolean} Whether the setting was written.
+ */
+export function updateMonitorBrightness(settings, updates) {
+    const next = mergeSaved(getMonitorBrightness(settings), updates);
+    if (!next) return false;
+    setMonitorBrightness(settings, next);
+    return true;
+}
+
+/**
+ * Replace the saved brightness per monitor identity.
+ *
+ * @param {object} settings - GSettings object.
+ * @param {object} map - Identity to brightness map.
+ */
+export function setMonitorBrightness(settings, map) {
+    settings.set_value('monitor-brightness', new GLib.Variant('a{sd}', sanitizeSaved(map)));
+}
+
+/**
+ * Get the active monitors published by the extension.
+ *
+ * @param {object} settings - GSettings object.
+ * @returns {{name: string, ids: string[]}[]} Active monitors.
+ */
+export function getActiveMonitors(settings) {
+    return settings
+        .get_value('active-monitors')
+        .deepUnpack()
+        .map(([name, ids]) => ({ name, ids }));
+}
+
+/**
+ * Publish the active monitors, writing only when the list changed.
+ *
+ * @param {object} settings - GSettings object.
+ * @param {{name: string, ids: string[]}[]} monitors - Active monitors.
+ */
+export function setActiveMonitors(settings, monitors) {
+    const current = getActiveMonitors(settings);
+    if (JSON.stringify(current) === JSON.stringify(monitors)) return;
+    settings.set_value(
+        'active-monitors',
+        new GLib.Variant(
+            'a(sas)',
+            monitors.map(m => [m.name, m.ids]),
+        ),
+    );
+}
+
+/**
+ * Check whether one slider adjusts all monitors.
+ *
+ * @param {object} settings - GSettings object.
+ * @returns {boolean} True when monitors are synchronized.
+ */
+export function isSyncMonitors(settings) {
+    return settings.get_boolean('sync-monitors');
+}
+
+/**
+ * Tell real value changes from change notifications that carry none:
+ * `dconf update` notifies every key of every schema in running sessions.
+ *
+ * @param {object} settings - GSettings object.
+ * @returns {(key: string) => boolean} True when the key's value differs from
+ *   the one seen at the previous call (or at creation).
+ */
+export function createChangeFilter(settings) {
+    const seen = new Map(settings.settings_schema.list_keys().map(key => [key, settings.get_value(key)]));
+
+    return key => {
+        const value = settings.get_value(key);
+        const previous = seen.get(key);
+        seen.set(key, value);
+        return !previous || !previous.equal(value);
+    };
 }
